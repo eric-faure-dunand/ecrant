@@ -14,13 +14,14 @@
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
 #include <U8g2_for_Adafruit_GFX.h>
 #include <vector>
+#include <memory>
 
 U8G2_FOR_ADAFRUIT_GFX u8g2;
 
 #define PANEL_WIDTH  64   // largeur en LED (mettre 32 si ton panneau fait 32x32)
 #define PANEL_HEIGHT 32   // hauteur en LED
 #define PANEL_CHAIN  1    // nombre de panneaux chaines
-const unsigned long FRAME_MS = 16;   // ≈ 60 images/s
+const unsigned long FRAME_MS = 1000 / 60;   // ≈ 60 images/s
 unsigned long derniereFrame = 0;
 
 #define COLOR_PRINCIPAL RGB(1,58,251)
@@ -37,32 +38,25 @@ auto SetColor(RGB color) {
 
 class ITransition {
 public:
-  ITransition() {} = default;
-  ~ITransition() {} = default;
+  ITransition() = default;
+  ~ITransition() = default;
 
-  void setColors(std::vector<RGB> newColors) virtual;
-  void setEffect(Transition effect) virtual;
-  void addColor(RGB color) virtual;
-  void addColors(std::vector<RGB> newColors) virtual;
-  void setMaxBright(uint8_t Brightness) virtual noexcept;
-  void setMinBright(uint8_t Brightness) virtual noexcept;
-  void setBrightStep(uint8_t step) virtual noexcept;
+  RGB virtual computeEffect();
 
-  std::vector<RGB> getColors() const virtual noexcept;
-  Transition getEffect() const virtual noexcept;
-  uint8_t getMaxBright() const virtual noexcept;
-  uint8_t getMinBright() const virtual noexcept;
-  uint8_t getBrightStep() const virtual noexcept;
-  uint8_t getBrightness() const virtual noexcept;
+  void virtual setColors(std::vector<RGB> newColors) = 0;
+  void virtual addColor(RGB color) = 0 ;
+  void virtual addColors(std::vector<RGB> newColors);
+  void virtual setMaxBright(uint8_t Brightness) noexcept = 0 ;
+  void virtual setMinBright(uint8_t Brightness) noexcept = 0 ;
+
+  std::vector<RGB> virtual getColors() const noexcept = 0 ;
+  uint8_t virtual getMaxBright() const noexcept = 0 ;
+  uint8_t virtual getMinBright() const noexcept = 0 ;
+  uint8_t virtual getBrightness() const noexcept = 0 ;
 };
 
 class ATransition : public ITransition {
-  uint8_t maxBright;
-  uint8_t minBright;
-  uint8_t brightStep;
-
-  Transition curentEffect;
-
+protected:
   enum Phase {
     INCREASE,
     STAY,
@@ -70,95 +64,78 @@ class ATransition : public ITransition {
   };
 
   Phase phase = STAY;
-  uint8_t brightness = 60;
+
+  uint8_t maxBright;
+  uint8_t minBright;
+  uint8_t brightStep = 0;
+  uint8_t brightness = 60; // sur 255
 
   uint64_t tick = 0;
-  uint54_t increase_time = 
+  uint64_t increase_time = 60; // en 60éme de secondes
+  uint64_t stay_time = 60 * 2; // en 60éme de secondes
+  uint64_t decrease_time = 60; // en 60éme de secondes
 
   std::vector<RGB> colors;
   uint8_t colorIndice = 0;
+
+  void computeBrightStep() {
+    brightStep = (maxBright - minBright) / (phase == INCREASE ? increase_time : decrease_time);
+  }
+
 public:
-  ATransition(std::vector<RGB> colors = {RGB(0, 0, 0)}, Transition curentEffect = None, uint8_t maxBright = 60, uint8_t minBright = 2, uint8_t brightStep = 2) : colors(colors), maxBright(maxBright), minBright(minBright), brightStep(brightStep) {};
+  ATransition(std::vector<RGB> colors = {RGB(0, 0, 0)}, uint8_t maxBright = 60, uint8_t minBright = 2) : colors(colors), maxBright(maxBright), minBright(minBright) {
+    if (colors.empty())
+      colors.push_back(RGB(0, 0, 0));
+    computeBrightStep();
+  };
   ~ATransition() = default;
 
+  RGB computeEffect() {return colors[colorIndice];};
+
   void setColors(std::vector<RGB> newColors) {colors = newColors;};
-  void setEffect(Transition effect) {curentEffect = effect;};
   void addColor(RGB color) {colors.push_back(color);};
   void addColors(std::vector<RGB> newColors) {colors.insert(colors.end(), newColors.begin(), newColors.end());};
-  void setMaxBright(uint8_t Brightness) noexcept {maxBright = Brightness;};
-  void setMinBright(uint8_t Brightness) noexcept {minBright = Brightness;};
-  void setBrightStep(uint8_t step) noexcept {brightStep = step;};
+  void setMaxBright(uint8_t Brightness) noexcept {maxBright = Brightness; computeBrightStep();};
+  void setMinBright(uint8_t Brightness) noexcept {minBright = Brightness; computeBrightStep();};
 
   std::vector<RGB> getColors() const noexcept {return colors;};
-  Transition getEffect() const noexcept {return curentEffect;};
   uint8_t getMaxBright() const noexcept {return maxBright;};
   uint8_t getMinBright() const noexcept {return minBright;};
-  uint8_t getBrightStep() const noexcept {return brightStep;};
   uint8_t getBrightness() const noexcept {return brightness;};
 };
 
-class EffectManager {
+class NoneTransition : public ATransition {
 public:
-  enum Transition {
-    None,
-    Fade
-  };
+  NoneTransition() : ATransition() {};
+  NoneTransition(std::vector<RGB> colors = {RGB(0, 0, 0)}, uint8_t maxBright = 60, uint8_t minBright = 2) : ATransition(colors, maxBright, minBright) {};
+  ~NoneTransition();
+};
 
-private :
-  uint8_t maxBright;
-  uint8_t minBright;
-  uint8_t brightStep;
-
-  Transition curentEffect;
-
-  enum Phase {
-    INCREASE,
-    STAY,
-    DECREASE
-  };
-
-  Phase phase = STAY;
-  uint8_t brightness = 60;
-  uint64_t tick = 0;
-
-  std::vector<RGB> colors;
-  uint8_t colorIndice = 0;
-
+class FadeTransition : public ATransition {
 public:
+  FadeTransition() : ATransition() {};
+  FadeTransition(std::vector<RGB> colors = {RGB(0, 0, 0)}, uint8_t maxBright = 60, uint8_t minBright = 2) : ATransition(colors, maxBright, minBright) {};
+  ~FadeTransition();
 
-  EffectManager(std::vector<RGB> colors = {RGB(0, 0, 0)}, Transition curentEffect = None, uint8_t maxBright = 60, uint8_t minBright = 2, uint8_t brightStep = 2) : colors(colors), maxBright(maxBright), minBright(minBright), brightStep(brightStep) {};
-  ~EffectManager() = default;
+  RGB computeEffect() override {
+    uint64_t tick_max = (phase == INCREASE ? increase_time : (phase == DECREASE ? decrease_time : stay_time));
 
-  RGBA computeFade() {
-    if (tick )
+    if (tick > tick_max) {
+      if (phase == DECREASE) {
+        colorIndice = (colorIndice + 1) % colors.size();
+        phase = INCREASE;
+      } else
+        phase = static_cast<Phase>(phase + 1);
+      tick = 0;
+    }
+    
+    brightness += phase == STAY ? 0 : (phase == INCREASE ? brightStep : -brightStep); 
     tick++;
     return colors[colorIndice];
-  }
-
-  RGB computeColor() {
-    switch curentEffect {
-      case Fade : return computeFade(); break;
-      case default: return colors[colorIndice]; break;
-    }
-  }
-
-  void setColors(std::vector<RGB> newColors) {colors = newColors;};
-  void setEffect(Transition effect) {curentEffect = effect;};
-  void addColor(RGB color) {colors.push_back(color);};
-  void addColors(std::vector<RGB> newColors) {colors.insert(colors.end(), newColors.begin(), newColors.end());};
-  void setMaxBright(uint8_t Brightness) noexcept {maxBright = Brightness;};
-  void setMinBright(uint8_t Brightness) noexcept {minBright = Brightness;};
-  void setBrightStep(uint8_t step) noexcept {brightStep = step;};
-
-  std::vector<RGB> getColors() const noexcept {return colors;};
-  Transition getEffect() const noexcept {return curentEffect;};
-  uint8_t getMaxBright() const noexcept {return maxBright;};
-  uint8_t getMinBright() const noexcept {return minBright;};
-  uint8_t getBrightStep() const noexcept {return brightStep;};
-  uint8_t getBrightness() const noexcept {return brightness;};
+  };
 };
 
-EffectManager *effect = nullptr;
+ITransition *effect = nullptr;
 
 void setup() {
   HUB75_I2S_CFG mxconfig(PANEL_WIDTH, PANEL_HEIGHT, PANEL_CHAIN);
@@ -170,11 +147,14 @@ void setup() {
 
   u8g2.begin(*display);
 
-  effect = new EffectManager({RGB(0, 255, 151), RGB(255, 95, 58), RGB(255, 30, 247)});
+  effect = new FadeTransition({RGB(0, 255, 151), RGB(255, 95, 58), RGB(255, 30, 247)});
 }
 
 void loop() {
-  //display->clearScreen();
+
+  if (millis() - derniereFrame < FRAME_MS) return;
+  derniereFrame = millis();
+  display->clearScreen();
 
   showPrincipalText("{Epitech}", 0, 14);
   showSecondaryText("Hub_", 30, 29);
@@ -193,8 +173,8 @@ void showSecondaryText(char *txt, int x, int y) {
   u8g2.setFont(u8g2_font_helvR08_tf);
   u8g2.setCursor(x, y);
 
-  u8g2.setForegroundColor(SetColor(effect->getColors()[0]));
-  display->setBrightness8(60);
+  u8g2.setForegroundColor(SetColor(effect->computeEffect()));
+  display->setBrightness8(effect->getBrightness());
 
   u8g2.print(txt);
 }
